@@ -1,0 +1,19 @@
+[tool.black]
+target-version = ["py311"]
+include = 'custom_components/rti_control/.*\.py'
+
+[project]
+name = "rti-control"
+version = "0.1-alpha"
+requires-python = ">=3.11"
+dependencies = [
+    "scapy>=2.8.0",
+]
+
+# The repo holds two things that are not importable packages:
+# a) custom_components/  -> copied into Home Assistant (via HACS)
+# b) python_scripts/     -> standalone scripts run locally
+
+# Tell setuptools not to auto-discover either one.
+[tool.setuptools]
+packages = []
