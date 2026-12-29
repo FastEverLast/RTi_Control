@@ -54,12 +54,12 @@ def describe(frame: bytes) -> str:
     # Reads and reports on incoming frames, mostly for test purposes although it is also responsible for sending the keepalive packets
 def _read_and_report(sock: socket.socket, duration: float, echo_keepalives = True):
     sock.settimeout(READ_TIMEOUT)
-    end = time.time() + duration
+    end = time.monotonic() + duration
     buf = b""
     all_frames = []
     closed = False
 
-    while time.time() < end:
+    while time.monotonic() < end:
         try:
             chunk = sock.recv(4096)
         except TimeoutError:
@@ -72,7 +72,7 @@ def _read_and_report(sock: socket.socket, duration: float, echo_keepalives = Tru
         buf = new_buf    # Set the buffer to the new one
 
         for frm in frames:
-            curr_time = time.time()
+            curr_time = time.monotonic()
             all_frames.append((curr_time, frm))
             print(f"  [{curr_time % 1000:7.2f}] recv: {describe(frm)}")
             if echo_keepalives and frm[1:-2] == bytes.fromhex(KEEPALIVE_BLOCK[2:10]):

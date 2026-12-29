@@ -1,7 +1,7 @@
 import asyncio
 import time
 
-from .consts import CONNECT_TIMEOUT
+from .consts import CONNECT_TIMEOUT, END_TIMEOUT, PORT, READ_TIMEOUT
 
 
 def i_work_in_bytes(length: int):
@@ -69,67 +69,76 @@ class TrackKeeper:      # Keeps track of the SEQ and TXN counters and return the
     
 
     def fill_in(self, cmd: list):   # TODO: Add check for 81 and 82 because... yeah not good if it it is the same byte as the starting and ending bytes...
+        new_cmd = list(cmd)     # Doesn't make a new name for the same list but an actual copy
         for entry in range(2):
-            cmd[entry] = cmd[entry].replace("__", f"{self.curr_seq:02x}")
-            self.curr_seq += 1 & 0xFF  # The SEQ counter goes up for EVERY PACKET of a command
+            new_cmd[entry] = new_cmd[entry].replace("__", f"{self.curr_seq:02x}")
+            self.curr_seq = (self.curr_seq + 1) & 0xFF  # The SEQ counter goes up for EVERY PACKET of a command
 
-            cmd[entry] = cmd[entry].replace("--", f"{self.curr_txn:02x}")
+            new_cmd[entry] = new_cmd[entry].replace("--", f"{self.curr_txn:02x}")
 
-            barebones_cmd = (cmd[entry])[2:-4]      # Strip away the starting and ending bits and also the placeholder checksum
+            barebones_cmd = (new_cmd[entry])[2:-4]      # Strip away the starting and ending bits and also the placeholder checksum
             chk = (~sum(bytes.fromhex(barebones_cmd))) & 0xFF
-            cmd[entry] = cmd[entry].replace("**", f"{chk:02x}")
+            new_cmd[entry] = new_cmd[entry].replace("**", f"{chk:02x}")
 
-        self.curr_txn += 1 & 0xFF # The TXN counter goes up for EVERY INSTANCE of a command
+        self.curr_txn = (self.curr_txn + 1) & 0xFF # The TXN counter goes up for EVERY INSTANCE of a command
 
-        return cmd
+        return new_cmd
 
 
 class SendCommands:     # Does the actual work by sending the commands 
 
     def __init__(self):
-        self.sock = None
         self.end = False
-        self.task = None
+        self.task = self.sender = self.receiver = None
         self.track = TrackKeeper("58", "58")    # Set to 58 because weirdly enough it seems like the RTi Panel always starts its counter in the 50's and it almost seems more unstable if you start it as 01
-
+        self.end_kplive_time = 0.0
+        self.lock = asyncio.Lock()
 
     async def connect(self, test = False):
+        if not self.is_connected():
+            await self.close()
+            self.end = False
+            self.receiver, self.sender = await asyncio.wait_for(asyncio.open_connection(RTI_CNTRL_IP, RTI_CNTRL_PORT), CONNECT_TIMEOUT)
 
-        self.receiver, self.sender = await asyncio.open_connection((RTI_CNTRL_IP, RTI_CNTRL_PORT), timeout=CONNECT_TIMEOUT)
+            self.sender.write(bytes.fromhex(CLIENT_HELLO))
+            self.sender.write(bytes.fromhex(RTI_RESPONSE))
+            await self.sender.drain()
 
-        self.sender.write(bytes.fromhex(CLIENT_HELLO))
-        self.sender.write(bytes.fromhex(RTI_RESPONSE))
-        await self.sender.drain()
+            self.sender.write(bytes.fromhex(SETUP_BLOCK_A))
+            await self.sender.drain()
 
-        self.sender.write(bytes.fromhex(SETUP_BLOCK_A))
-        await self.sender.drain()
+            self.sender.write(bytes.fromhex(SETUP_BLOCK_B))
+            await self.sender.drain()
 
-        self.sender.write(bytes.fromhex(SETUP_BLOCK_B))
-        await self.sender.drain()
+        self.end_kplive_time = time.monotonic() + END_TIMEOUT
 
-
-        if test == False:
+        if (test == False) and (not self.is_connected()):
             self.task = asyncio.create_task(self.keepalive_loop())
             await asyncio.sleep(0.6)  #    Let the RTi Controller authenticate you first before sending commands
-
+            
 
     def is_connected(self):     # Pretty self-explanatory; just checks if a connection is open
-        return bool(self.task)
+        return ((self.task is not None) and (not self.task.done()))
 
 
     async def test_connection(self, limit : float = 4.0):    # Tests if the connection succeeds, used by connect for config_flow
-        await self.connect(True)
+        await self.close()  # In case of an existing keepalive loop
+        try:
+            await self.connect(True)
+        except (OSError, TimeoutError):
+            await self.close()
+            return False
         
-        limit_time = time.time() + limit
+        limit_time = time.monotonic() + limit
         buf = b""
-        while (not self.end) and (time.time() < limit_time):
+        while (not self.end) and (time.monotonic() < limit_time):
             try:
-                # pyrefly: ignore[missing-attribute]
-                chunk = await self.receiver.read(4096)
+                chunk = await asyncio.wait_for(self.receiver.read(4096), READ_TIMEOUT)
             except TimeoutError:
                 continue
             except OSError:
-                break
+                await self.close()
+                return False
             if not chunk:
                 await self.close()
                 return False
@@ -146,10 +155,9 @@ class SendCommands:     # Does the actual work by sending the commands
         
     async def keepalive_loop(self):   # Responds to the Controller's KEEPALIVE packet with its own
         buf = b""
-        while not self.end:
+        while (not self.end) and (time.monotonic() < self.end_kplive_time):
             try:
-                # pyrefly: ignore[missing-attribute]
-                chunk = await self.receiver.read(4096)
+                chunk = await asyncio.wait_for(self.receiver.read(4096), READ_TIMEOUT)
             except TimeoutError:
                 continue
             except OSError:
@@ -161,29 +169,32 @@ class SendCommands:     # Does the actual work by sending the commands
             for f in frames:
                 if f[1:-2] == bytes.fromhex(KEEPALIVE_BLOCK[2:10]):
                     try:
-                        # pyrefly: ignore[missing-attribute]
                         self.sender.write(bytes.fromhex(KEEPALIVE_BLOCK))
                         await self.sender.drain()
                     except OSError:
                         return
 
+        await self.close()
+
 
     async def run_command(self, packets: list, selection: int):  
-        comp = self.track.fill_in(packets[selection])
+        async with self.lock:
+            await self.connect()
+            comp = self.track.fill_in(packets[selection])
 
-        # pyrefly: ignore[missing-attribute]
-        self.sender.write(bytes.fromhex(comp[0]))
-        await self.sender.drain()
+            self.sender.write(bytes.fromhex(comp[0]))
+            await self.sender.drain()
 
-        # pyrefly: ignore[missing-attribute]
-        self.sender.write(bytes.fromhex(comp[1]))
-        await self.sender.drain()
+            self.sender.write(bytes.fromhex(comp[1]))
+            await self.sender.drain()
 
 
     async def close(self):
-        self.end = True
-        if self.task:
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
+        task, self.task = self.task, None
+        if task and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         if self.sender:
             self.sender.close()
+            self.sender = None
+            

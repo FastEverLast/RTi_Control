@@ -107,19 +107,20 @@ class TrackKeeper:      # Keeps track of the SEQ and TXN counters and return the
     
 
     def fill_in(self, cmd: list):   # TODO: Add check for 81 and 82 because... yeah not good if it it is the same byte as the starting and ending bytes...
+        new_cmd = list(cmd)     # Doesn't make a new name for the same list but an actual copy
         for entry in range(2):
-            cmd[entry] = cmd[entry].replace("__", f"{self.curr_seq:02x}")
-            self.curr_seq += 1  # The SEQ counter goes up for EVERY PACKET of a command
+            new_cmd[entry] = new_cmd[entry].replace("__", f"{self.curr_seq:02x}")
+            self.curr_seq = (self.curr_seq + 1) & 0xFF  # The SEQ counter goes up for EVERY PACKET of a command
 
-            cmd[entry] = cmd[entry].replace("--", f"{self.curr_txn:02x}")
+            new_cmd[entry] = new_cmd[entry].replace("--", f"{self.curr_txn:02x}")
 
-            barebones_cmd = (cmd[entry])[2:-4]      # Strip away the starting and ending bits and also the placeholder checksum
+            barebones_cmd = (new_cmd[entry])[2:-4]      # Strip away the starting and ending bits and also the placeholder checksum
             chk = (~sum(bytes.fromhex(barebones_cmd))) & 0xFF
-            cmd[entry] = cmd[entry].replace("**", f"{chk:02x}")
+            new_cmd[entry] = new_cmd[entry].replace("**", f"{chk:02x}")
 
-        self.curr_txn += 1  # The TXN counter goes up for EVERY INSTANCE of a command
+        self.curr_txn = (self.curr_txn + 1) & 0xFF # The TXN counter goes up for EVERY INSTANCE of a command
 
-        return cmd
+        return new_cmd
 
 
 class SendCommands:     # Does the actual work by sending the commands 
