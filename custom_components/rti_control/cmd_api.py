@@ -121,7 +121,7 @@ class SendCommands:     # Does the actual work by sending the commands
         return ((self.task is not None) and (not self.task.done()))
 
 
-    async def test_connection(self, limit : float = 4.0):    # Tests if the connection succeeds, used by connect for config_flow
+    async def test_connection(self, limit : float = 7.0):    # Tests if the connection succeeds, used by connect for config_flow
         await self.close()  # In case of an existing keepalive loop
         try:
             await self.connect(True)
@@ -147,10 +147,10 @@ class SendCommands:     # Does the actual work by sending the commands
             for f in frames:
                 if f[1:-2] == bytes.fromhex(KEEPALIVE_BLOCK[2:10]):
                     await self.close()
-                    return False
+                    return True
 
         await self.close()
-        return True
+        return False
         
         
     async def keepalive_loop(self):   # Responds to the Controller's KEEPALIVE packet with its own
